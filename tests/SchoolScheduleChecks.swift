@@ -9,8 +9,10 @@ func runSchoolChecks() throws {
     assert(encoded == bundledBytes, "导入结果应与随应用提供的数据一致")
     assert(data.effectiveFrom == "2026-11-25")
     assert(data.classes == ["七1班", "八1班", "八2班", "九1班", "九2班", "九3班"])
-    assert(data.lessons.count == 325)
-    assert(data.lessons.filter { $0.period == "早读" }.count == 36)
+    assert(data.lessons.count == 363)
+    assert(data.lessons.filter { $0.period == "第9节" }.count == 22)
+    assert(data.lessons.filter { $0.weekday == 7 }.count == 22)
+    assert(data.lessons.filter { $0.period == "早读" }.count == 30)
     assert(data.lessons.filter { $0.period == "晚读" }.count == 28)
     assert(data.lessons.filter { $0.subject.contains("/") }.allSatisfy { $0.weeks == nil })
     assert(data.lessons.contains { $0.subject == "政治/历史" && $0.teacher == "肖婷、陈可" })
@@ -29,12 +31,12 @@ func runSchoolChecks() throws {
             let date = parseDate(dateText)!
             let items = owner.schoolItems(on: date)
             assert(!items.isEmpty)
-            assert(items.first?.period == "早读")
-            assert(items.filter { $0.period == "早读" }.count == 1)
+            assert(items.first?.period == (weekdayNumber(date) == 1 ? "第2节" : "早读"))
+            assert(items.filter { $0.period == "早读" }.count == (weekdayNumber(date) == 1 ? 0 : 1))
             assert(items.filter { $0.period == "晚读" }.count == (weekdayNumber(date) == 5 ? 0 : 1))
             assert(items.map(\.start) == items.map(\.start).sorted())
             assert(items.allSatisfy { $0.klass == klass })
-            assert(items.filter { $0.period == "第9节" && $0.subject == "培优" && $0.start == "17:05" && $0.end == "17:45" }.count == 1)
+            assert(items.filter { $0.period == "第9节" && $0.subject.hasSuffix("培优") && $0.start == "17:05" && $0.end == "17:45" }.count == (weekdayNumber(date) <= 3 ? 1 : 0), "\(klass) \(dateText) 第9节不匹配")
             let timeline = owner.schoolTimeline(on: date)
             assert(timeline.map(\.start) == timeline.map(\.start).sorted())
             assert(timeline.filter(\.isBreak).map(\.period) == (weekdayNumber(date) == 5 ? ["大课间", "午休"] : ["大课间", "午休", "晚餐"]))
@@ -50,7 +52,7 @@ func runSchoolChecks() throws {
     assert(!owner.schoolItems(on: parseDate("2026-11-24")!).isEmpty)
     owner.schoolStore.selectedClass = "七1班"
     let earlierFriday = owner.schoolItems(on: parseDate("2026-11-20")!)
-    assert(earlierFriday.count == 10, "11月20日也应显示早读、正课与第9节培优")
+    assert(earlierFriday.count == 9, "未填写第9节的星期五不应自动补课")
     assert(earlierFriday.first?.period == "早读")
     assert(owner.schoolItems(on: parseDate("2026-11-28")!).isEmpty)
     assert(owner.schoolItems(on: parseDate("2027-02-01")!).isEmpty)
@@ -122,12 +124,13 @@ func runSchoolChecks() throws {
     owner.schoolStore.selectedClass = "九3班"
     let tutoringDate = parseDate("2026-12-01")!
     let tutoring = owner.schoolItems(on: tutoringDate).first { $0.period == "第9节" }!
-    assert(owner.isMySchoolLesson(tutoring, on: tutoringDate) == !owner.isOddWeek(tutoringDate), "补充的培优仍需按个人课表与单双周标蓝")
+    assert(tutoring.subject == (owner.isOddWeek(tutoringDate) ? "历史培优" : "政治培优"))
+    assert(!owner.isMySchoolLesson(tutoring, on: tutoringDate), "与个人课表科目不同的培优不能标成我的课")
     owner.schoolStore.selectedClass = "七1班"
     let sunday = parseDate("2026-12-06")!
     owner.table.lessons.append(Lesson(weekday: 7, period: 10, start: "19:00", end: "19:40", klass: "七1班", subject: "历史培优", weeks: nil))
-    assert(owner.schoolItems(on: sunday).isEmpty)
-    assert(!owner.mySchoolLessons(on: sunday).isEmpty, "个人周日培优不能因班级总表留空而丢失")
+    assert(owner.schoolItems(on: sunday).filter { $0.subject.hasSuffix("培优") }.count == 3)
+    assert(!owner.mySchoolLessons(on: sunday).isEmpty, "周日晚课应按个人课表匹配")
     owner.table.lessons.removeLast()
     owner.schoolDate = parseDate("2026-11-26")!
     owner.schoolMonth = parseDate("2026-11-01")!
@@ -149,7 +152,7 @@ func runSchoolChecks() throws {
     assert(owner.currentSchoolLesson(now: clock("2026-11-26", 10, 30))?.period == "第4节")
     assert(owner.currentSchoolBreak(now: clock("2026-11-26", 12, 5))?.period == "午休")
     assert(owner.currentSchoolBreak(now: clock("2026-11-26", 14, 30)) == nil)
-    assert(owner.currentSchoolLesson(now: clock("2026-11-26", 17, 5))?.period == "第9节")
+    assert(owner.currentSchoolLesson(now: clock("2026-11-26", 17, 5)) == nil)
     assert(owner.currentSchoolBreak(now: clock("2026-11-26", 17, 45))?.period == "晚餐")
     assert(owner.currentSchoolBreak(now: clock("2026-11-26", 18, 40)) == nil)
     assert(owner.schoolCurrentKey(now: clock("2026-11-26", 12, 0)) != owner.schoolCurrentKey(now: clock("2026-11-26", 12, 5)))
@@ -162,7 +165,7 @@ func runSchoolChecks() throws {
         for (mode, name) in [(AppDelegate.ViewMode.school, "school"), (.schoolCalendar, "school-calendar"), (.schedule, "personal")] {
             owner.viewMode = mode
             let view = ScheduleView(owner: owner)
-            assert(view.frame.size == NSSize(width: mode == .schoolCalendar ? 800 : 400, height: ScheduleView.panelHeight))
+            assert(view.frame.size == NSSize(width: mode == .schoolCalendar || mode == .school ? 800 : 400, height: mode == .school ? ScheduleView.schoolWeekHeight : ScheduleView.panelHeight))
             assert(view.subviews.allSatisfy { $0.frame.maxY <= view.frame.height + 1 })
             if mode == .schoolCalendar {
                 let scrolls = view.subviews.compactMap { $0 as? NSScrollView }
@@ -229,5 +232,5 @@ func runSchoolChecks() throws {
         assert(view.subviews.compactMap { $0 as? NSScrollView }.count == 1)
         assert(view.subviews.allSatisfy { $0.frame.maxY <= view.frame.height + 1 })
     }
-    print("通过：6个班、325条安排、两处共用正课单双周、其他组合科目保留、早晚读单双周、时间与学期边界、个人课表隔离")
+    print("通过：6个班、363条安排、培优单双周与周日晚课、两处共用正课单双周、早晚读、时间与学期边界、个人课表隔离")
 }

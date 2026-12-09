@@ -12,9 +12,12 @@ struct Lesson: Codable {
     var klass: String
     var subject: String
     var weeks: String?        // "odd" 单周 / "even" 双周 / nil 每周
+    var calendarMark: String?
 }
 
 struct Timetable: Codable {
+    var startDate: String?
+    var endDate: String?
     var note: String?
     var leadMinutes: Int?
     var skipDates: [String]?
@@ -22,6 +25,37 @@ struct Timetable: Codable {
     var anchorIsOdd: Bool?
     var semesterWeeks: Int?     // 一学期几周（默认 22）
     var lessons: [Lesson]
+}
+
+final class CalendarCountBadge: NSView {
+    let number: Int
+    let fill: NSColor
+    let ink: NSColor
+
+    init(frame: NSRect, number: Int, fill: NSColor, ink: NSColor) {
+        self.number = number
+        self.fill = fill
+        self.ink = ink
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError("CalendarCountBadge does not support decoding") }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let text = "\(number)" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold),
+            .foregroundColor: ink
+        ]
+        let size = text.size(withAttributes: attributes)
+        let rect = NSRect(x: (bounds.width - size.width) / 2,
+                          y: (bounds.height - size.height) / 2,
+                          width: size.width, height: size.height)
+        text.draw(in: rect, withAttributes: attributes)
+    }
 }
 
 // MARK: - 工具
@@ -198,7 +232,32 @@ class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-final class Chip: FlippedView {
+// Path from the mobile app's today_return.svg, tinted to indicate whether a return is available.
+final class TodayReturnIcon: FlippedView {
+    var tint: NSColor = .white
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let arrow = NSBezierPath()
+        arrow.move(to: NSPoint(x: 18.5, y: 6.5))
+        arrow.line(to: NSPoint(x: 11.3, y: 6.5))
+        arrow.curve(to: NSPoint(x: 3.4, y: 13.5), controlPoint1: NSPoint(x: 6.4, y: 6.5), controlPoint2: NSPoint(x: 3.4, y: 9.2))
+        arrow.curve(to: NSPoint(x: 10.4, y: 20.3), controlPoint1: NSPoint(x: 3.4, y: 17.7), controlPoint2: NSPoint(x: 6.1, y: 20.3))
+        arrow.line(to: NSPoint(x: 12.4, y: 20.3))
+        arrow.move(to: NSPoint(x: 15.3, y: 3.4))
+        arrow.line(to: NSPoint(x: 19.1, y: 6.5))
+        arrow.line(to: NSPoint(x: 15.3, y: 9.7))
+        arrow.lineWidth = 2.4
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        let transform = AffineTransform(scaleByX: bounds.width / 24, byY: bounds.height / 24)
+        tint.setStroke()
+        arrow.transform(using: transform)
+        arrow.stroke()
+    }
+}
+
+class Chip: FlippedView {
     var onTap: (() -> Void)?
     override func mouseDown(with event: NSEvent) { onTap?() }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
@@ -211,13 +270,16 @@ final class ScheduleView: FlippedView {
     let pad: CGFloat = 20
     weak var owner: AppDelegate?
     let displayNow: Date
+    let navigationMode: AppDelegate.ViewMode
+    let navigationSchoolTab: Bool
     var schoolTimeKey = ""
     private var scheduleBodyStart: CGFloat = 0
-    private var scheduleFooterStart: CGFloat = 0
 
     init(owner: AppDelegate, now: Date = Date()) {
         self.owner = owner
         self.displayNow = now
+        self.navigationMode = owner.viewMode
+        self.navigationSchoolTab = owner.managementSchool
         super.init(frame: NSRect(x: 0, y: 0, width: ScheduleView.W, height: 600))
         wantsLayer = true
         let background = CAGradientLayer()
@@ -266,22 +328,15 @@ final class ScheduleView: FlippedView {
     // 主页面共用固定外框；课量变化只影响列表内部滚动。
     private func fitPersonalSchedule() {
         let height = Self.panelHeight
-        let footerHeight = frame.height - scheduleFooterStart
-        let footerY = height - footerHeight
-        let body = FlippedView(frame: NSRect(x: 0, y: 0, width: Self.W,
-                                             height: scheduleFooterStart - scheduleBodyStart))
+        let body = FlippedView(frame: NSRect(x: 0, y: 0, width: Self.W, height: frame.height - scheduleBodyStart))
         for view in subviews where view.frame.minY >= scheduleBodyStart {
-            if view.frame.minY < scheduleFooterStart {
-                let origin = view.frame.origin
-                view.removeFromSuperview()
-                view.setFrameOrigin(NSPoint(x: origin.x, y: origin.y - scheduleBodyStart))
-                body.addSubview(view)
-            } else {
-                view.setFrameOrigin(NSPoint(x: view.frame.minX, y: view.frame.minY + footerY - scheduleFooterStart))
-            }
+            let origin = view.frame.origin
+            view.removeFromSuperview()
+            view.setFrameOrigin(NSPoint(x: origin.x, y: origin.y - scheduleBodyStart))
+            body.addSubview(view)
         }
         let scroll = NSScrollView(frame: NSRect(x: 0, y: scheduleBodyStart, width: Self.W,
-                                                height: footerY - scheduleBodyStart - 12))
+                                                height: height - scheduleBodyStart - pad))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
@@ -353,8 +408,9 @@ final class ScheduleView: FlippedView {
         return v
     }
 
+    @discardableResult
     func menuChip(_ title: String, symbol: String?, rect: NSRect,
-                          primary: Bool = false, action: @escaping () -> Void) {
+                          primary: Bool = false, returnAtCurrent: Bool? = nil, action: @escaping () -> Void) -> Chip {
         let b = Chip(frame: rect)
         b.wantsLayer = true
         b.layer?.cornerRadius = rect.height / 2
@@ -375,13 +431,44 @@ final class ScheduleView: FlippedView {
             icon.contentTintColor = primary ? .white : .secondaryLabelColor
             b.addSubview(icon)
         }
-        let offset: CGFloat = symbol == nil ? 0 : 32
-        label(b, title, .systemFont(ofSize: 12.5, weight: primary ? .semibold : .medium),
-              primary ? .white : .labelColor,
-              NSRect(x: offset, y: (rect.height - 17) / 2, width: rect.width - offset, height: 17),
-              align: symbol == nil ? .center : .left)
+        let font = NSFont.systemFont(ofSize: 12.5, weight: primary ? .semibold : .medium)
+        if let returnAtCurrent {
+            // Match the mobile button colors and only show the arrow when there is a date to return from.
+            let blue = NSColor(srgbRed: 66.0 / 255, green: 104.0 / 255, blue: 201.0 / 255, alpha: 1)
+            let lightBlue = NSColor(srgbRed: 232.0 / 255, green: 237.0 / 255, blue: 247.0 / 255, alpha: 1)
+            b.layer?.backgroundColor = (returnAtCurrent ? lightBlue : blue).cgColor
+            b.layer?.borderWidth = 0
+            let caption = NSTextField(labelWithString: title)
+            caption.font = font
+            caption.textColor = returnAtCurrent ? blue : .white
+            caption.lineBreakMode = .byClipping
+            caption.usesSingleLineMode = true
+            caption.sizeToFit()
+            let iconSize: CGFloat = 15
+            let gap: CGFloat = 4
+            let iconSpace = returnAtCurrent ? 0 : iconSize + gap
+            let x = (rect.width - iconSpace - caption.frame.width) / 2
+            if !returnAtCurrent {
+                let icon = TodayReturnIcon(frame: NSRect(x: x, y: (rect.height - iconSize) / 2, width: iconSize, height: iconSize))
+                b.addSubview(icon)
+            }
+            caption.setFrameOrigin(NSPoint(x: x + iconSpace, y: (rect.height - caption.frame.height) / 2))
+            b.addSubview(caption)
+        } else {
+            let offset: CGFloat = symbol == nil ? 0 : 32
+            label(b, title, font, primary ? .white : .labelColor,
+                  NSRect(x: offset, y: (rect.height - 17) / 2, width: rect.width - offset, height: 17),
+                  align: symbol == nil ? .center : .left)
+        }
         b.onTap = action
         addSubview(b)
+        return b
+    }
+
+    func backChip(panelHeight: CGFloat, action: @escaping () -> Void) {
+        let buttonFrame = NSRect(x: pad, y: panelHeight - pad - 28, width: 88, height: 28)
+        menuChip("‹ 返回", symbol: nil, rect: buttonFrame, action: action)
+        subviews.last?.identifier = NSUserInterfaceItemIdentifier("panel-back")
     }
 
     // MARK: 构建
@@ -391,18 +478,19 @@ final class ScheduleView: FlippedView {
         case .school, .schoolCalendar: buildSchool()
         case .calendar: buildCalendar()
         case .settings: buildSettings()
+        case .timetables: buildTimetableManagement()
+        case .timetableDetail: buildManagedDetail()
+        case .timetableTermSettings: buildManagedTermSettings()
         case .schedule: buildSchedule()
         }
     }
 
-    private func buildSchedule() {
-        guard let owner = owner else { return }
-        let now = Date()
-        let cal = Calendar.current
-        let tomorrow = cal.date(byAdding: .day, value: 1, to: now)!
+    private func buildPersonalHeader(_ owner: AppDelegate, now: Date, showsCalendar: Bool) -> CGFloat {
         var y: CGFloat = pad
 
-        menuChip("我的课表", symbol: nil, rect: NSRect(x: pad, y: y, width: 176, height: 30), primary: true) {}
+        menuChip("我的课表", symbol: nil, rect: NSRect(x: pad, y: y, width: 176, height: 30), primary: true) { [weak owner] in
+            if showsCalendar { owner?.closeCalendar() }
+        }
         menuChip("班级课表", symbol: nil, rect: NSRect(x: 204, y: y, width: 176, height: 30)) {
             [weak owner] in owner?.viewMode = .school; owner?.refreshPopover()
         }
@@ -411,16 +499,27 @@ final class ScheduleView: FlippedView {
         // 顶栏：日期、周次和两个明确的导航入口
         label(self, "课表", .systemFont(ofSize: 20, weight: .bold), .labelColor,
               NSRect(x: pad, y: y, width: 100, height: 26))
-        label(self, "\(monthDay(now)) · \(weekdayNames[weekdayNumber(now)])  ·  第\(owner.weekIndex(now))周 \(owner.isOddWeek(now) ? "单周" : "双周")",
+        let termLabel = owner.personalTermStatus(on: now)
+            ?? "第\(owner.weekIndex(now))周 \(owner.isOddWeek(now) ? "单周" : "双周")"
+        label(self, "\(monthDay(now)) · \(weekdayNames[weekdayNumber(now)])  ·  \(termLabel)",
               .systemFont(ofSize: 11.5), .secondaryLabelColor,
               NSRect(x: pad, y: y + 28, width: 266, height: 16))
-        menuChip("日历", symbol: nil, rect: NSRect(x: 275, y: y + 5, width: 54, height: 28)) {
-            [weak owner] in owner?.openCalendar()
+        menuChip("日历", symbol: nil, rect: NSRect(x: 275, y: y + 5, width: 54, height: 28), primary: showsCalendar) { [weak owner] in
+            if showsCalendar { owner?.closeCalendar() }
+            else { owner?.openCalendar() }
         }
         menuChip("设置", symbol: nil, rect: NSRect(x: 333, y: y + 5, width: 47, height: 28)) {
             [weak owner] in owner?.openSettings()
         }
-        y += 58
+        return y + 58
+    }
+
+    private func buildSchedule() {
+        guard let owner else { return }
+        let now = displayNow
+        let cal = Calendar.current
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now)!
+        var y = buildPersonalHeader(owner, now: now, showsCalendar: false)
 
         // ── 下一节大卡
         let cardH: CGFloat = 120
@@ -439,9 +538,9 @@ final class ScheduleView: FlippedView {
         heroGradient.cornerCurve = .continuous
         nextCard.layer?.insertSublayer(heroGradient, at: 0)
 
-        if let (l, date) = owner.nextLesson() {
-            let sameDay = cal.isDateInToday(date)
-            let isTmr = cal.isDateInTomorrow(date)
+        if let (l, date) = owner.nextLesson(after: now) {
+            let sameDay = cal.isDate(date, inSameDayAs: now)
+            let isTmr = cal.isDate(date, inSameDayAs: tomorrow)
             let lead = owner.leadMinutes
             let where_ = sameDay ? "今天" : (isTmr ? "明天" : weekdayNames[weekdayNumber(date)])
 
@@ -477,64 +576,32 @@ final class ScheduleView: FlippedView {
                   NSColor.white.withAlphaComponent(0.73),
                   NSRect(x: nextCard.frame.width - 175, y: 94, width: 153, height: 15), align: .right)
         } else {
-            label(nextCard, "近期没有课程", .systemFont(ofSize: 17, weight: .semibold), .white,
+            let status = owner.personalTermStatus(on: now)
+            label(nextCard, status ?? "近期没有课程", .systemFont(ofSize: 17, weight: .semibold), .white,
                   NSRect(x: 18, y: 42, width: 280, height: 24))
+            if cal.startOfDay(for: now) < owner.personalTermStart {
+                label(nextCard, "\(dateKey(owner.personalTermStart)) 开始", .systemFont(ofSize: 12),
+                      .white.withAlphaComponent(0.8), NSRect(x: 18, y: 72, width: 280, height: 18))
+            }
         }
         y += cardH + 18
 
         // ── 今天
         scheduleBodyStart = y
         y = section(self, title: "今天", sub: "\(weekdayNames[weekdayNumber(now)]) · \(monthDay(now))",
-                    lessons: owner.lessons(on: now), isToday: true,
+                    lessons: owner.lessonsOn(date: now), isToday: true,
                     cardColor: Palette.todayCard, border: Palette.todayBorder,
-                    tint: Palette.todayAccent, empty: "今天已经没课了", y: y, now: now)
+                    tint: Palette.todayAccent, empty: owner.personalTermStatus(on: now) ?? "今天已经没课了", y: y, now: now)
 
         y += 14
 
         // ── 明天
         y = section(self, title: "明天", sub: "\(weekdayNames[weekdayNumber(tomorrow)]) · \(monthDay(tomorrow))",
-                    lessons: owner.lessons(on: tomorrow), isToday: false,
+                    lessons: owner.lessonsOn(date: tomorrow), isToday: false,
                     cardColor: Palette.tomorrowCard, border: Palette.tomorrowBorder,
-                    tint: Palette.amber, empty: "明天没课", y: y, now: now)
+                    tint: Palette.amber, empty: owner.personalTermStatus(on: tomorrow) ?? "明天没课", y: y, now: now)
 
         y += 16
-
-        // 底栏：提醒选择与主要操作。低频命令放进「更多」。
-        scheduleFooterStart = y
-        let hair = NSView(frame: NSRect(x: pad, y: y, width: ScheduleView.W - pad * 2, height: 1))
-        hair.wantsLayer = true
-        hair.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.72).cgColor
-        addSubview(hair)
-        y += 12
-        label(self, "课前提醒", .systemFont(ofSize: 12, weight: .medium), .secondaryLabelColor,
-              NSRect(x: pad, y: y + 8, width: 80, height: 18))
-        let leadChip = Chip(frame: NSRect(x: 283, y: y + 1, width: 97, height: 30))
-        leadChip.wantsLayer = true
-        leadChip.layer?.cornerRadius = 15
-        leadChip.layer?.cornerCurve = .continuous
-        leadChip.layer?.backgroundColor = dyn(NSColor.white.withAlphaComponent(0.55),
-                                              NSColor.white.withAlphaComponent(0.12)).cgColor
-        leadChip.layer?.borderWidth = 1
-        leadChip.layer?.borderColor = dyn(NSColor.white.withAlphaComponent(0.78),
-                                          NSColor.white.withAlphaComponent(0.18)).cgColor
-        label(leadChip, "\(owner.leadMinutes) 分钟  ⌄", .systemFont(ofSize: 12, weight: .medium), .labelColor,
-              NSRect(x: 0, y: 7, width: 97, height: 17), align: .center)
-        leadChip.onTap = { [weak owner, weak leadChip] in
-            guard let owner, let leadChip else { return }
-            owner.showLeadMenu(from: leadChip)
-        }
-        addSubview(leadChip)
-        y += 43
-
-        menuChip("导入课表", symbol: "square.and.arrow.down", rect: NSRect(x: pad, y: y, width: 132, height: 34), primary: true) {
-            [weak owner] in owner?.importTimetable()
-        }
-        menuChip("更多  ···", symbol: nil, rect: NSRect(x: 275, y: y, width: 105, height: 34)) {
-            [weak owner, weak self] in
-            guard let owner, let self else { return }
-            owner.showMoreMenu(from: self)
-        }
-        y += 34 + pad
 
         setFrameSize(NSSize(width: ScheduleView.W, height: y))
     }
@@ -548,6 +615,40 @@ final class ScheduleView: FlippedView {
         label(self, "设置", .systemFont(ofSize: 20, weight: .bold), .labelColor,
               NSRect(x: pad, y: y - 4, width: 120, height: 26))
         y += 34
+
+        label(self, "课前提醒", .systemFont(ofSize: 13, weight: .semibold), .labelColor,
+              NSRect(x: pad, y: y + 8, width: 90, height: 18))
+        let leadChip = Chip(frame: NSRect(x: 283, y: y + 1, width: 97, height: 30))
+        leadChip.wantsLayer = true
+        leadChip.layer?.cornerRadius = 15
+        leadChip.layer?.cornerCurve = .continuous
+        leadChip.layer?.backgroundColor = dyn(NSColor.white.withAlphaComponent(0.55),
+                                              NSColor.white.withAlphaComponent(0.12)).cgColor
+        leadChip.layer?.borderWidth = 1
+        leadChip.layer?.borderColor = dyn(NSColor.white.withAlphaComponent(0.78),
+                                          NSColor.white.withAlphaComponent(0.18)).cgColor
+        label(leadChip, "\(owner.leadMinutes) 分钟", .systemFont(ofSize: 12, weight: .medium), .labelColor,
+              NSRect(x: 7, y: 6, width: 66, height: 18), align: .center)
+        let chevron = NSImageView(frame: NSRect(x: 74, y: 10, width: 10, height: 10))
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
+        chevron.contentTintColor = .secondaryLabelColor
+        leadChip.addSubview(chevron)
+        leadChip.setAccessibilityLabel("课前提醒，提前 \(owner.leadMinutes) 分钟")
+        leadChip.onTap = { [weak owner, weak leadChip] in
+            guard let owner, let leadChip else { return }
+            owner.showLeadMenu(from: leadChip)
+        }
+        addSubview(leadChip)
+        y += 43
+
+        menuChip("测试提醒", symbol: "bell", rect: NSRect(x: pad, y: y, width: 174, height: 30)) { [weak owner] in
+            owner?.testAlert()
+        }
+        menuChip("切换单双周", symbol: "arrow.left.arrow.right", rect: NSRect(x: pad + 186, y: y, width: 174, height: 30)) { [weak owner] in
+            owner?.toggleWeek()
+        }
+        y += 44
 
         func rowLabel(_ text: String, _ sub: String, _ y: CGFloat) {
             label(self, text, .systemFont(ofSize: 13, weight: .semibold), .labelColor,
@@ -613,6 +714,11 @@ final class ScheduleView: FlippedView {
         }
         y += 46
 
+        menuChip("课表管理", symbol: "folder", rect: NSRect(x: pad, y: y, width: ScheduleView.W - pad * 2, height: 34)) { [weak owner] in
+            owner?.openTimetableManagement()
+        }
+        y += 46
+
         // 说明
         let note = card(NSRect(x: pad, y: y, width: ScheduleView.W - pad * 2, height: 76),
                         Palette.todayCard, radius: 12, border: Palette.todayBorder)
@@ -626,33 +732,8 @@ final class ScheduleView: FlippedView {
               .tertiaryLabelColor, NSRect(x: 14, y: 50, width: 300, height: 14))
         y += 76 + 14
 
-        // 次要操作
-        func textChip(_ title: String, _ x: CGFloat, _ w: CGFloat, _ y: CGFloat,
-                      _ action: @escaping () -> Void) {
-            let chip = Chip(frame: NSRect(x: x, y: y, width: w, height: 26))
-            chip.wantsLayer = true
-            chip.layer?.cornerRadius = 8
-            chip.layer?.backgroundColor = NSColor.secondaryLabelColor.withAlphaComponent(0.12).cgColor
-            label(chip, title, .systemFont(ofSize: 11.5, weight: .medium), .secondaryLabelColor,
-                  NSRect(x: 0, y: 5, width: w, height: 16), align: .center)
-            chip.onTap = action
-            addSubview(chip)
-        }
-
-        textChip("打开课表文件", pad, 108, y) { [weak owner] in owner?.openTable() }
-        textChip("恢复默认", pad + 116, 84, y) { [weak owner] in owner?.resetSemesterDefaults() }
-        y += 36
-
-        // 返回
-        let back = Chip(frame: NSRect(x: pad, y: y, width: 88, height: 28))
-        back.wantsLayer = true
-        back.layer?.cornerRadius = 8
-        back.layer?.backgroundColor = NSColor.secondaryLabelColor.withAlphaComponent(0.12).cgColor
-        label(back, "‹ 返回", .systemFont(ofSize: 12, weight: .semibold), .secondaryLabelColor,
-              NSRect(x: 0, y: 5, width: 88, height: 18), align: .center)
-        back.onTap = { [weak owner] in owner?.closeSettings() }
-        addSubview(back)
         y += 28 + pad
+        backChip(panelHeight: y) { [weak owner] in owner?.closeSettings() }
 
         setFrameSize(NSSize(width: ScheduleView.W, height: y))
     }
@@ -667,8 +748,9 @@ final class ScheduleView: FlippedView {
     private func buildCalendar() {
         guard let owner = owner else { return }
         let cal = Calendar.current
-        let now = Date()
-        var y: CGFloat = 12
+        let now = displayNow
+        let contentStart = buildPersonalHeader(owner, now: now, showsCalendar: true)
+        var y = contentStart
 
         func navChip(_ rect: NSRect, _ text: String, _ font: NSFont,
                      enabled: Bool = true, fill: NSColor? = nil, fg: NSColor = .secondaryLabelColor,
@@ -694,8 +776,9 @@ final class ScheduleView: FlippedView {
 
         label(self, monthTitle(owner.calMonth), .systemFont(ofSize: 17, weight: .bold), .labelColor,
               NSRect(x: pad + 74, y: y + 2, width: 170, height: 22))
-        navChip(NSRect(x: ScheduleView.W - pad - 52, y: y, width: 52, height: 26), "今天",
-                .systemFont(ofSize: 12, weight: .semibold)) { [weak owner] in owner?.calToday() }
+        let showsToday = cal.isDate(owner.calSelected, inSameDayAs: now) && cal.isDate(owner.calMonth, equalTo: now, toGranularity: .month)
+        menuChip("今天", symbol: nil, rect: NSRect(x: ScheduleView.W - pad - 60, y: y, width: 60, height: 26),
+                 returnAtCurrent: showsToday) { [weak owner] in owner?.calToday() }
         y += 36
 
         // ── 星期表头
@@ -756,43 +839,35 @@ final class ScheduleView: FlippedView {
             label(cell, "\(dayNum)", .systemFont(ofSize: 15, weight: isSel || isToday ? .bold : .medium),
                   numColor, NSRect(x: 0, y: 5, width: frame.width, height: 18), align: .center)
 
-            // 第二行：节气 / 农历
-            let sub = Lunar.cellText(day)
-            if !sub.isEmpty {
-                let subColor: NSColor = isSel ? NSColor.white.withAlphaComponent(0.85)
-                    : (inTerm ? .tertiaryLabelColor : NSColor.tertiaryLabelColor.withAlphaComponent(0.55))
-                label(cell, sub, .systemFont(ofSize: 9.5, weight: .regular),
-                      subColor, NSRect(x: 0, y: 23, width: frame.width, height: 13), align: .center)
-            }
-
-            // 有课：底部小圆点（一节一个，全部显示；正课红、其余蓝）
-            if inTerm && !items.isEmpty {
-                let n = items.count
-                var dotW: CGFloat = 4.5
-                var gap: CGFloat = 3
-                let maxW = frame.width - 8
-                // 节数多就自动缩点，保证都在格子里
-                if CGFloat(n) * dotW + CGFloat(max(0, n - 1)) * gap > maxW {
-                    gap = 2
-                    dotW = max(1.8, (maxW - CGFloat(max(0, n - 1)) * gap) / CGFloat(n))
+            let marked = inTerm ? items.filter { $0.calendarMark != "none" } : []
+            let redCount = marked.filter(owner.isRedCalendarLesson).count
+            let blueCount = marked.count - redCount
+            if redCount + blueCount > 0 {
+                // 与手机版一致：按颜色汇总节数，不再逐节堆放圆点。
+                let size: CGFloat = 16
+                let gap: CGFloat = 4
+                let badgeCount = (redCount > 0 ? 1 : 0) + (blueCount > 0 ? 1 : 0)
+                let startX = (frame.width - CGFloat(badgeCount) * size - CGFloat(badgeCount - 1) * gap) / 2
+                var badgeIndex = 0
+                for (kind, count, base) in [("red", redCount, Palette.regular), ("blue", blueCount, Palette.accent)] where count > 0 {
+                    let ink = isSel && kind == "blue" ? Palette.accent : NSColor.white
+                    let badge = CalendarCountBadge(frame: NSRect(x: startX + CGFloat(badgeIndex) * (size + gap), y: 29, width: size, height: size),
+                                                   number: count, fill: isSel && kind == "blue" ? .white : base, ink: ink)
+                    badge.identifier = NSUserInterfaceItemIdentifier("personal-calendar-\(kind)-\(dateKey(day))")
+                    cell.addSubview(badge)
+                    badgeIndex += 1
                 }
-                let totalW = CGFloat(n) * dotW + CGFloat(max(0, n - 1)) * gap
-                for d in 0..<n {
-                    let lesson = items[d]
-                    let base = owner.isRegular(lesson) ? Palette.regular : Palette.accent
-                    let color: NSColor = base
-                    let dot = NSView(frame: NSRect(x: (frame.width - totalW) / 2 + CGFloat(d) * (dotW + gap),
-                                                   y: frame.height - dotW - 7, width: dotW, height: dotW))
-                    dot.wantsLayer = true
-                    dot.layer?.cornerRadius = dotW / 2
-                    dot.layer?.backgroundColor = color.cgColor
-                    if isSel {          // 选中格是蓝底，给色点加白描边才看得出红蓝
-                        dot.layer?.borderWidth = 1
-                        dot.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
-                    }
-                    cell.addSubview(dot)
+            } else {
+                // 无课日期继续显示节气 / 农历。
+                let sub = Lunar.cellText(day)
+                if !sub.isEmpty {
+                    let subColor: NSColor = isSel ? NSColor.white.withAlphaComponent(0.85)
+                        : (inTerm ? .tertiaryLabelColor : NSColor.tertiaryLabelColor.withAlphaComponent(0.55))
+                    label(cell, sub, .systemFont(ofSize: 9.5, weight: .regular),
+                          subColor, NSRect(x: 0, y: 28, width: frame.width, height: 13), align: .center)
                 }
             }
+            cell.toolTip = "\(dateKey(day)) · 红色\(redCount)节 · 蓝色\(blueCount)节"
 
             cell.onTap = { [weak owner] in owner?.calSelect(day) }
             addSubview(cell)
@@ -811,8 +886,12 @@ final class ScheduleView: FlippedView {
                   NSRect(x: x + 9, y: y, width: w + 6, height: 14))
             _ = w
         }
-        legend(pad, Palette.regular, "正课")
-        legend(pad + 60, Palette.accent, "早读 / 晚读 / 晚自习 / 培优")
+        let customMarks = owner.table.lessons.contains { $0.calendarMark != nil }
+        legend(pad, Palette.regular, customMarks ? "红色课程" : "正课 / 培优")
+        legend(pad + 92, Palette.accent, customMarks ? "蓝色课程" : "早读 / 晚读 / 晚自习")
+        y += 14
+        label(self, "圆圈数字表示当天对应颜色的课程节数", .systemFont(ofSize: 10), .tertiaryLabelColor,
+              NSRect(x: pad, y: y, width: gridW, height: 14))
         y += 14
 
         // ── 选中那天
@@ -836,7 +915,7 @@ final class ScheduleView: FlippedView {
         if !inTerm {
             let c = card(NSRect(x: pad, y: y, width: ScheduleView.W - pad * 2, height: 48),
                          Palette.todayCard, radius: 12, border: Palette.todayBorder)
-            label(c, "这一天不在 2026-08-31 ~ 2027-01-31 学期内", .systemFont(ofSize: 12),
+            label(c, "这一天不在当前学期内", .systemFont(ofSize: 12),
                   .secondaryLabelColor, NSRect(x: 14, y: 15, width: c.frame.width - 28, height: 18))
             y += 48
         } else if items.isEmpty {
@@ -866,14 +945,14 @@ final class ScheduleView: FlippedView {
                 let marker = NSView(frame: NSRect(x: 14, y: ry + 13, width: 6, height: 6))
                 marker.wantsLayer = true
                 marker.layer?.cornerRadius = 3
-                marker.layer?.backgroundColor = (owner.isRegular(l) ? Palette.regular : Palette.accent).cgColor
-                c.addSubview(marker)
+                marker.layer?.backgroundColor = (owner.isRedCalendarLesson(l) ? Palette.regular : Palette.accent).cgColor
+                if l.calendarMark != "none" { c.addSubview(marker) }
 
                 label(c, "\(l.start)–\(l.end)",
                       .monospacedDigitSystemFont(ofSize: 12, weight: .medium), .labelColor,
                       NSRect(x: 26, y: ry + 9, width: 90, height: 17))
                 label(c, l.klass, .systemFont(ofSize: 12.5, weight: .semibold),
-                      owner.isRegular(l) ? Palette.regular : Palette.accent,
+                      l.calendarMark == "none" ? .labelColor : (owner.isRedCalendarLesson(l) ? Palette.regular : Palette.accent),
                       NSRect(x: 120, y: ry + 9, width: 76, height: 17))
                 label(c, l.subject, .systemFont(ofSize: 11), .secondaryLabelColor,
                       NSRect(x: 198, y: ry + 10, width: 70, height: 17))
@@ -885,14 +964,26 @@ final class ScheduleView: FlippedView {
             y += h
         }
 
-        y += 12
-        navChip(NSRect(x: pad, y: y, width: 104, height: 28), "‹ 回到课表",
-                .systemFont(ofSize: 12, weight: .semibold)) { [weak owner] in owner?.closeCalendar() }
-        navChip(NSRect(x: pad + 112, y: y, width: 64, height: 28), "设置",
-                .systemFont(ofSize: 12, weight: .semibold)) { [weak owner] in owner?.openSettings() }
-        y += 28 + pad
-
-        setFrameSize(NSSize(width: ScheduleView.W, height: y))
+        let bottomSpace = pad + 28 + 12
+        let height = min(y + bottomSpace, Self.panelHeight)
+        if y + bottomSpace > height {
+            let body = FlippedView(frame: NSRect(x: 0, y: 0, width: Self.W, height: y - contentStart))
+            for view in subviews where view.frame.minY >= contentStart {
+                let origin = view.frame.origin
+                view.removeFromSuperview()
+                view.setFrameOrigin(NSPoint(x: origin.x, y: origin.y - contentStart))
+                body.addSubview(view)
+            }
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: contentStart, width: Self.W, height: height - bottomSpace - contentStart))
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.scrollerStyle = .overlay
+            scroll.autohidesScrollers = true
+            scroll.documentView = body
+            addSubview(scroll)
+        }
+        backChip(panelHeight: height) { [weak owner] in owner?.closeCalendar() }
+        setFrameSize(NSSize(width: Self.W, height: height))
     }
 
     // MARK: 一天的区块
@@ -1000,6 +1091,7 @@ final class SharedStringsParser: NSObject, XMLParserDelegate {
 
     func parse(_ data: Data) -> [String] {
         let p = XMLParser(data: data)
+        p.shouldProcessNamespaces = true
         p.delegate = self
         p.parse()
         return strings
@@ -1035,6 +1127,7 @@ final class SheetParser: NSObject, XMLParserDelegate {
 
     func parse(_ data: Data) -> [[String]] {
         let p = XMLParser(data: data)
+        p.shouldProcessNamespaces = true
         p.delegate = self
         p.parse()
         return rows
@@ -1074,7 +1167,7 @@ final class SheetParser: NSObject, XMLParserDelegate {
             inValue = false
         case "c":
             var value = buf
-            if cellType == "s", let i = Int(value), i < shared.count { value = shared[i] }
+            if cellType == "s", let i = Int(value), shared.indices.contains(i) { value = shared[i] }
             while row.count <= cellCol { row.append("") }
             row[cellCol] = value
             rowMaxCol = max(rowMaxCol, cellCol)
@@ -1091,13 +1184,7 @@ enum TimetableIO {
 
     /// 从 App 包里把 xlsx 模板复制出去
     static func writeTemplate(to url: URL) throws {
-        guard let src = Bundle.main.url(forResource: "课表模板", withExtension: "xlsx") else {
-            throw CSVError(msg: "App 里没找到模板文件")
-        }
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
-        try FileManager.default.copyItem(at: src, to: url)
+        try ManagedTimetableIO.export(nil, school: false, to: url)
     }
 
     static func decode(_ data: Data) -> String? {
@@ -1144,74 +1231,60 @@ enum TimetableIO {
 
     // MARK: xlsx
 
-    static func xlsxRows(url: URL, sheetName: String? = nil) throws -> [[String]] {
-        let fm = FileManager.default
+    static func withWorkbook<T>(_ url: URL, read: (URL) throws -> T) throws -> T {
         let tmp = fm.temporaryDirectory.appendingPathComponent("cr-xlsx-\(UUID().uuidString)")
-        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
-
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
         unzip.arguments = ["-o", "-q", url.path, "-d", tmp.path]
         unzip.standardError = FileHandle.nullDevice
         unzip.standardOutput = FileHandle.nullDevice
-        do { try unzip.run() } catch { throw CSVError(msg: "这个文件不是有效的 xlsx") }
+        try unzip.run()
         unzip.waitUntilExit()
-
-        var shared: [String] = []
-        if let d = try? Data(contentsOf: tmp.appendingPathComponent("xl/sharedStrings.xml")) {
-            shared = SharedStringsParser().parse(d)
-        }
-
-        // 找叫「课表」的工作表，没有就用第一个
-        var sheetFile = "xl/worksheets/sheet1.xml"
-        let wbURL = tmp.appendingPathComponent("xl/workbook.xml")
-        let relURL = tmp.appendingPathComponent("xl/_rels/workbook.xml.rels")
-        if let wbData = try? Data(contentsOf: wbURL),
-           let relData = try? Data(contentsOf: relURL),
-           let wbStr = String(data: wbData, encoding: .utf8),
-           let relStr = String(data: relData, encoding: .utf8) {
-            var sheets: [(name: String, rid: String)] = []
-            if let re = try? NSRegularExpression(
-                pattern: "<sheet[^>]*?name=\"([^\"]+)\"[^>]*?r:id=\"(rId\\d+)\"") {
-                let full = NSRange(wbStr.startIndex..., in: wbStr)
-                for m in re.matches(in: wbStr, range: full) {
-                    let name = (wbStr as NSString).substring(with: m.range(at: 1))
-                    let rid = (wbStr as NSString).substring(with: m.range(at: 2))
-                    sheets.append((name, rid))
-                }
-            }
-            if let name = sheetName, !sheets.contains(where: { $0.name == name }) {
-                throw CSVError(msg: "缺少工作表：\(name)")
-            }
-            let chosen = sheetName.flatMap { name in sheets.first(where: { $0.name == name }) }
-                ?? sheets.first(where: { $0.name.contains("课表") }) ?? sheets.first
-            if let chosen = chosen, let picked = relTarget(relStr, id: chosen.rid) {
-                sheetFile = picked
-            }
-        }
-
-        guard let data = try? Data(contentsOf: tmp.appendingPathComponent(sheetFile)) else {
-            throw CSVError(msg: "读不到 xlsx 里的工作表")
-        }
-        return SheetParser(shared: shared).parse(data)
+        guard unzip.terminationStatus == 0 else { throw CSVError(msg: "这个文件不是有效的 xlsx") }
+        return try read(tmp)
     }
 
-    /// 在 xlsx 的 rels 里按 Id 找 Target（属性顺序不固定，Target 可能在前）
-    static func relTarget(_ relStr: String, id: String) -> String? {
-        guard let tagRe = try? NSRegularExpression(pattern: "<Relationship[^>]*>") else { return nil }
-        let full = NSRange(relStr.startIndex..., in: relStr)
-        for m in tagRe.matches(in: relStr, range: full) {
-            let tag = (relStr as NSString).substring(with: m.range)
-            guard tag.contains("Id=\"\(id)\"") else { continue }
-            guard let tRe = try? NSRegularExpression(pattern: "Target=\"([^\"]+)\""),
-                  let tm = tRe.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
-            else { continue }
-            var t = (tag as NSString).substring(with: tm.range(at: 1))
-            if t.hasPrefix("/") { t = String(t.dropFirst()) } else { t = "xl/" + t }
-            return t
+    struct WorkbookSheet {
+        let name: String
+        let path: String
+        let hidden: Bool
+    }
+
+    static func workbookSheets(in root: URL) throws -> [WorkbookSheet] {
+        let workbook = try XMLDocument(contentsOf: root.appendingPathComponent("xl/workbook.xml"))
+        let rels = try XMLDocument(contentsOf: root.appendingPathComponent("xl/_rels/workbook.xml.rels"))
+        let relationships = try rels.nodes(forXPath: "//*[local-name()='Relationship']").compactMap { $0 as? XMLElement }
+        let sheets = try workbook.nodes(forXPath: "//*[local-name()='sheet']").compactMap { $0 as? XMLElement }
+        return sheets.compactMap { sheet in
+            guard let name = sheet.attribute(forName: "name")?.stringValue,
+                  let id = sheet.attribute(forName: "r:id")?.stringValue,
+                  let target = relationships.first(where: { $0.attribute(forName: "Id")?.stringValue == id })?.attribute(forName: "Target")?.stringValue else { return nil }
+            let path = target.hasPrefix("/") ? String(target.dropFirst()) : "xl/" + target
+            guard path.hasPrefix("xl/"), !path.split(separator: "/").contains("..") else { return nil }
+            return WorkbookSheet(name: name, path: path, hidden: (sheet.attribute(forName: "state")?.stringValue ?? "visible") != "visible")
         }
-        return nil
+    }
+
+    static func xlsxRows(url: URL, sheetName: String? = nil) throws -> [[String]] {
+        try withWorkbook(url) { root in
+            let sheets = try workbookSheets(in: root)
+            let selected = sheetName.flatMap { name in sheets.first { $0.name == name } }
+                ?? (sheetName == nil ? sheets.first { !$0.hidden && $0.name.contains("课表") }
+                    ?? sheets.first { !$0.hidden } : nil)
+            guard let selected else { throw CSVError(msg: "缺少工作表：\(sheetName ?? "课表")") }
+            return try workbookRows(root: root, sheets: [selected]).first?.rows ?? []
+        }
+    }
+
+    static func workbookRows(root: URL, sheets: [WorkbookSheet]) throws -> [(name: String, rows: [[String]])] {
+        let shared = (try? Data(contentsOf: root.appendingPathComponent("xl/sharedStrings.xml")))
+            .map { SharedStringsParser().parse($0) } ?? []
+        return try sheets.map { sheet in
+            let data = try Data(contentsOf: root.appendingPathComponent(sheet.path))
+            return (sheet.name, SheetParser(shared: shared).parse(data))
+        }
     }
 
     // MARK: 字段解析
@@ -1225,6 +1298,7 @@ enum TimetableIO {
         if t.contains("班级") || t.contains("class") { return "klass" }
         if t.contains("科目") || t.contains("课程") || t.contains("subject") { return "subject" }
         if t.contains("周次") || t.contains("week") { return "weeks" }
+        if t == "日历标记" { return "calendarMark" }
         return nil
     }
 
@@ -1244,7 +1318,7 @@ enum TimetableIO {
         if t.contains("早读") || t.contains("晚读") || t.contains("早自习") { return 0 }
         if t.contains("晚自习") || t.contains("晚修") { return 11 }
         let digits = t.filter { $0.isNumber }
-        if let n = Int(digits), (0...13).contains(n) { return n }
+        if let n = Int(digits), (0...20).contains(n) { return n }
         return nil
     }
 
@@ -1344,13 +1418,18 @@ enum TimetableIO {
             }
             let klass = cell("klass")
             let subject = cell("subject").isEmpty ? "课" : cell("subject")
+            if klass == "示例班级" || subject == "示例科目" {
+                problems.append("第 \(line) 行：请把模板示例换成实际课程")
+                continue
+            }
             if klass.isEmpty {
                 problems.append("第 \(line) 行：班级是空的")
                 continue
             }
+            let marks = ["红丝带": "red", "红色": "red", "red": "red", "蓝点": "blue", "蓝色": "blue", "blue": "blue", "关闭": "none", "none": "none"]
             for w in weeks(cell("weeks")) {
                 lessons.append(Lesson(weekday: wd, period: pd, start: st, end: et,
-                                      klass: klass, subject: subject, weeks: w))
+                                      klass: klass, subject: subject, weeks: w, calendarMark: marks[cell("calendarMark")]))
             }
         }
 
@@ -1381,9 +1460,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var ttsCacheText = ""
     var ttsCacheFile: String?
 
-    enum ViewMode { case schedule, calendar, settings, school, schoolCalendar }
+    enum ViewMode { case schedule, calendar, settings, school, schoolCalendar, timetables, timetableDetail, timetableTermSettings }
 
     let schoolStore = SchoolStore()
+    var managedCatalog = TimetableCatalog()
+    var managementSchool = false
+    var managedDetailID: UUID?
+    var pendingManagedDeletion: UUID?
+    var managedTermReturn: ViewMode = .timetables
+    var settingsReturn: ViewMode = .schedule
+    var schoolWeeklyTeacher = "" {
+        didSet { if oldValue != schoolWeeklyTeacher { schoolTeacherFocusedClass = nil } }
+    }
+    var schoolTeacherFocusedClass: String?
+    let schoolUserTeacher = UserDefaults.standard.string(forKey: "schoolUserTeacher") ?? ""
     var schoolDate = Calendar.current.startOfDay(for: Date())
     var schoolMonth = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date()))!
 
@@ -2040,9 +2130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Calendar.current.date(byAdding: .day, value: semesterWeeks * 7 - 1, to: semesterStart) ?? semesterStart
     }
 
-    func inSemester(_ d: Date) -> Bool {
-        let day = Calendar.current.startOfDay(for: d)
-        return day >= semesterStart && day <= semesterEnd
+    var personalTermStart: Date { table.startDate.flatMap(parseDate) ?? semesterStart }
+    var personalTermEnd: Date { table.endDate.flatMap(parseDate) ?? semesterEnd }
+
+    func inSemester(_ date: Date) -> Bool {
+        personalTermStatus(on: date) == nil
+    }
+
+    func personalTermStatus(on date: Date) -> String? {
+        let day = Calendar.current.startOfDay(for: date)
+        if day < personalTermStart { return "学期尚未开始" }
+        if day > personalTermEnd { return "学期已结束" }
+        return nil
     }
 
     /// 正课（历史、科学这种）：红点；早读/晚读/晚自习/培优算蓝色
@@ -2051,6 +2150,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if l.subject.contains("培优") || l.subject.contains("晚自习") { return false }
         if l.subject.contains("早读") || l.subject.contains("晚读") { return false }
         return true
+    }
+
+    /// 个人日历与当天课程共用配色，培优计入红色。
+    func isRedCalendarLesson(_ lesson: Lesson) -> Bool {
+        if let mark = lesson.calendarMark { return mark == "red" }
+        return lesson.period > 0 && !lesson.subject.contains("早读") && !lesson.subject.contains("晚读") &&
+            !lesson.subject.contains("晚自习") && !lesson.subject.contains("晚修")
     }
 
     /// 某天要上的课（放假返回空）
@@ -2089,12 +2195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // MARK: 设置（学期）
 
     @objc func openSettings() {
+        if viewMode == .schedule || viewMode == .calendar { settingsReturn = viewMode }
         viewMode = .settings
         refreshPopover()
     }
 
     func closeSettings() {
-        viewMode = .schedule
+        viewMode = settingsReturn
         refreshPopover()
     }
 
@@ -2128,14 +2235,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         log("第 1 周改为 \(odd ? "单周" : "双周")")
     }
 
-    func resetSemesterDefaults() {
-        table.weekAnchor = "2026-08-31"
-        table.anchorIsOdd = true
-        table.semesterWeeks = 22
-        saveTimetable()
-        log("学期设置恢复默认")
-    }
-
     func calToday() {
         let today = Calendar.current.startOfDay(for: Date())
         if inSemester(today) {
@@ -2145,9 +2244,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         refreshPopover()
     }
 
-    func weekIndex(_ d: Date) -> Int {
+    func weekIndex(_ d: Date, anchor: String? = nil) -> Int {
         let cal = Calendar.current
-        guard let anchorRaw = parseDate(table.weekAnchor ?? "2026-08-31") else { return 1 }
+        guard let anchorRaw = parseDate(anchor ?? table.weekAnchor ?? "2026-08-31") else { return 1 }
         let anchor = cal.startOfDay(for: anchorRaw)
         let anchorMonday = cal.date(byAdding: .day,
                                     value: -(weekdayNumber(anchor) - 1), to: anchor)!
@@ -2173,6 +2272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func lessons(on d: Date) -> [Lesson] {
+        guard inSemester(d) else { return [] }
         let wd = weekdayNumber(d)
         return table.lessons
             .filter { $0.weekday == wd && matches($0, d) }
@@ -2183,8 +2283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         (table.skipDates ?? []).contains(dateKey(d))
     }
 
-    func nextLesson() -> (Lesson, Date)? {
-        let now = Date()
+    func nextLesson(after now: Date = Date()) -> (Lesson, Date)? {
         for offset in 0...7 {
             guard let day = Calendar.current.date(byAdding: .day, value: offset, to: now) else { continue }
             if isSkipped(day) { continue }
@@ -2252,6 +2351,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         button.title = statusBarTitle()
         if let (l, _) = nextLesson() {
             button.toolTip = "下一节：\(l.klass) \(l.subject) \(l.start)–\(l.end)"
+        } else {
+            button.toolTip = personalTermStatus(on: Date()) ?? "近期没有课程"
         }
         if lastTitleLogged != button.title {
             lastTitleLogged = button.title
@@ -2331,25 +2432,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         setLead(sender.tag)
     }
 
-    func showMoreMenu(from view: NSView) {
-        let menu = NSMenu(title: "更多")
-        for (title, action) in [
-            ("下载课表模板", #selector(exportTemplate)),
-            ("测试提醒", #selector(testAlert)),
-            ("切换单双周", #selector(toggleWeek)),
-            ("打开课表文件", #selector(openTable))
-        ] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "退出上课提醒", action: #selector(quit), keyEquivalent: "")
-        quitItem.target = self
-        menu.addItem(quitItem)
-        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.width - 110, y: view.bounds.height - 48), in: view)
-    }
-
     func refreshPopover(preserveSchoolScroll: Bool = false) {
         guard popover?.isShown == true else { return }
         var previousScroll: [String: NSPoint] = [:]
@@ -2358,14 +2440,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if let id = scroll.identifier?.rawValue { previousScroll[id] = scroll.contentView.bounds.origin }
             }
         }
+        let previous = popover?.contentViewController?.view as? ScheduleView
         let v = ScheduleView(owner: self)
         popover?.contentViewController?.view = v
         popover?.contentSize = v.frame.size
+        if let previous { animateSettingsNavigation(from: previous, to: v) }
         for scroll in v.subviews.compactMap({ $0 as? NSScrollView }) {
             guard let id = scroll.identifier?.rawValue, let origin = previousScroll[id] else { continue }
             let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
             scroll.contentView.scroll(to: NSPoint(x: 0, y: min(origin.y, maxY)))
             scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func animateSettingsNavigation(from previous: ScheduleView, to next: ScheduleView) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        func depth(_ mode: ViewMode) -> Int {
+            switch mode {
+            case .settings: return 1
+            case .timetables: return 2
+            case .timetableDetail: return 3
+            case .timetableTermSettings: return 4
+            default: return 0
+            }
+        }
+        let old = depth(previous.navigationMode)
+        let new = depth(next.navigationMode)
+        let switchedTab = old == 2 && new == 2 && previous.navigationSchoolTab != next.navigationSchoolTab
+        guard old != new || switchedTab else { return }
+        let forward = switchedTab ? next.navigationSchoolTab : new > old
+        for view in next.subviews where !(view is NSVisualEffectView) {
+            view.wantsLayer = true
+            let offset = CABasicAnimation(keyPath: "transform.translation.x")
+            offset.fromValue = forward ? 20 : -20
+            offset.toValue = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.25
+            fade.toValue = 1
+            let motion = CAAnimationGroup()
+            motion.animations = [offset, fade]
+            motion.duration = 0.26
+            motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.layer?.add(motion, forKey: "settings-navigation")
         }
     }
 
@@ -2396,54 +2512,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         log("导入课表：\(t.lessons.count) 条")
     }
 
-    @objc func importTimetable() {
-        NSApp.activate(ignoringOtherApps: true)
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "选你填好的课表（xlsx 模板 / CSV，或本 App 导出的 timetable.json）"
-        var types: [UTType] = [.commaSeparatedText, .plainText, .json]
-        if let xlsx = UTType(filenameExtension: "xlsx") { types.append(xlsx) }
-        panel.allowedContentTypes = types
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        if url.pathExtension.lowercased() == "json" {
-            if let data = try? Data(contentsOf: url),
-               let t = try? JSONDecoder().decode(Timetable.self, from: data) {
-                applyTimetable(t)
-                alertOK("导入成功", "读到 \(t.lessons.count) 条课程。")
-            } else {
-                alertOK("导入失败", "这个 JSON 不是本 App 的课表格式。")
-            }
-            return
-        }
-
-        do {
-            let lessons = try TimetableIO.parse(url: url)
-            applyLessons(lessons)
-            alertOK("导入成功", "读到 \(lessons.count) 条课程，菜单栏和提醒已按新课表运行。")
-        } catch {
-            alertOK("导入失败", error.localizedDescription)
-        }
-    }
-
-    @objc func exportTemplate() {
-        NSApp.activate(ignoringOtherApps: true)
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "课表模板.csv"
-        panel.message = "保存空白模板，用 Excel / Numbers 填好，再点「导入课表」"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try TimetableIO.writeTemplate(to: url)
-            alertOK("模板已保存", url.path)
-        } catch {
-            alertOK("保存失败", error.localizedDescription)
-        }
-    }
-
-    @objc func openTable() { NSWorkspace.shared.open(tableURL) }
-
     @objc func reloadTable() {
         loadTable(); tick(); log("手动重新载入课表"); refreshPopover()
     }
@@ -2467,10 +2535,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    @objc func quit() {
-        LoginItem.shell("/bin/launchctl", ["bootout", "gui/\(getuid())", LoginItem.plistURL.path])
-        NSApp.terminate(nil)
-    }
 }
 
 // MARK: - 开机自启
