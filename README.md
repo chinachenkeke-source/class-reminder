@@ -3,7 +3,7 @@
 <h1 align="center">上课提醒 · ClassReminder</h1>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/version-1.13.50-blue" alt="version"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/version-1.13.56-blue" alt="version"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-black" alt="platform">
   <img src="https://img.shields.io/badge/Swift-5-orange" alt="swift">
   <img src="https://img.shields.io/badge/dependencies-0-green" alt="deps">
@@ -23,6 +23,15 @@
 ## 课表管理
 
 在「设置 → 课表管理」分别管理个人和班级课表。可导入 Excel、CSV 或 JSON，下载与手机版相同的 Excel 模板，切换默认课表、改名、排序或删除。在课表详情里可导出 Excel、复制到新学期，以及调整学期、日历标记和班级休息时段。
+
+## macOS 桌面小组件
+
+在 macOS 14 或更新版本上，打开「上课提醒」后，右键点击桌面空白处，选择「编辑小组件」，搜索「上课提醒」，把小号或中号组件拖到桌面。
+
+小号显示当前课程或下一节，中号同时展示今日课程。已下课的课程会变灰，并在右侧显示勾号。点击小组件可打开个人课表。
+
+<p align="center"><img src="preview-desktop-widget.png" width="344" alt="中号桌面小组件，已下课的课程变灰并在右侧打勾"><br>
+<sub>中号桌面小组件（演示课表）</sub></p>
 
 ## 📸 界面
 
@@ -44,12 +53,11 @@
 <p align="center"><img src="preview-alert-start.png" width="540" alt="到点提醒"><br>
 <sub>到点：大卡片再提醒一次，响三声、不语音</sub></p>
 
-## v1.13.50 新增了什么
+## v1.13.56 新增了什么
 
-- **教师和班级周课表**：整周安排一屏展示，可翻周并返回本周，包含早晚读、培优及休息时段。
-- **班级高亮**：在教师周课表点课程格里的班级名，该班本周的课程用浅靛蓝底和蓝色侧条突出，其余课程平滑变灰。点上方标签的 × 或再次点击同班恢复全览。
-- **课表管理**：分别管理多份个人和班级课表，支持手机端的 Excel 模板、导入导出、设为默认、改名、排序、复制到新学期和删除。
-- **个人提醒**：按当前默认课表的学期范围显示和提醒，提醒时间、测试提醒及切换单双周统一放在设置里。
+- **桌面小组件**支持小号和中号，显示正在上的课、下一节和今日课程。
+- **下课标记**会将已结束的课程变灰，并在该行右侧加勾。
+- **周课表**高亮保留原有课型配色，表头日期更大，左侧节次使用常规字重。
 
 ## ✨ 功能
 
@@ -68,7 +76,7 @@
 
 ## 📦 安装
 
-1. 到 [最新发布页](https://github.com/chinachenkeke-source/class-reminder/releases/latest) 下载 `ClassReminder-1.13.50.dmg`（也提供 zip）
+1. 到 [最新发布页](https://github.com/chinachenkeke-source/class-reminder/releases/latest) 下载 `ClassReminder-1.13.56.dmg`（也提供 zip）
 2. 双击挂载，把 `上课提醒.app` 拖进「应用程序」
 3. 第一次打开被拦，就在 App 上右键 →「打开」（没有开发者签名）
 
@@ -196,7 +204,7 @@ promo/                宣传图与推广文案（不入库）
 需要 Xcode Command Line Tools（有 `swiftc` 就行）：
 
 ```bash
-./build.sh 1.13.50  # 带版本号：写进 Info.plist，产物也带版本号
+./build.sh 1.13.56  # 带版本号：写进 Info.plist，产物也带版本号
 ./build.sh          # 不带就沿用现有版本
 ```
 

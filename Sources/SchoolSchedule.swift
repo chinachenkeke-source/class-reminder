@@ -45,20 +45,30 @@ final class SchoolWeekText: FlippedView {
     }
 }
 
+private func applySchoolWeekColors(_ colors: [CGColor], to view: NSView) {
+    view.layer?.backgroundColor = colors.first
+    guard colors.count > 1 else { return }
+    let bands = CAGradientLayer()
+    bands.frame = view.bounds
+    bands.startPoint = CGPoint(x: 0, y: 0.5)
+    bands.endPoint = CGPoint(x: 1, y: 0.5)
+    bands.colors = colors.flatMap { [$0, $0] }
+    bands.locations = colors.indices.flatMap { index in
+        [NSNumber(value: Double(index) / Double(colors.count)),
+         NSNumber(value: Double(index + 1) / Double(colors.count))]
+    }
+    view.layer?.masksToBounds = true
+    view.layer?.insertSublayer(bands, at: 0)
+}
+
 final class SchoolTeacherWeekCell: FlippedView {
-    static let focusAccent = dyn(NSColor(srgbRed: 0.24, green: 0.36, blue: 0.78, alpha: 1),
-                                 NSColor(srgbRed: 0.57, green: 0.67, blue: 1, alpha: 1))
-    static let focusFill = dyn(NSColor(srgbRed: 0.76, green: 0.82, blue: 1, alpha: 1),
-                               NSColor(srgbRed: 0.24, green: 0.33, blue: 0.57, alpha: 1))
-    static let focusInk = dyn(NSColor(srgbRed: 0.12, green: 0.21, blue: 0.47, alpha: 1),
-                              NSColor(srgbRed: 0.91, green: 0.94, blue: 1, alpha: 1))
     private var classNames: Set<String> = []
     private var lessonText: SchoolWeekText?
     private let muted = FlippedView()
     private let focused = FlippedView()
     var onSelectClass: ((String) -> Void)?
 
-    func configure(with text: SchoolWeekText, classNames: [String], current: Bool) {
+    func configure(with text: SchoolWeekText, classNames: [String], colors: [CGColor], current: Bool) {
         self.classNames = Set(classNames)
         lessonText = text
         addSubview(text)
@@ -79,21 +89,21 @@ final class SchoolTeacherWeekCell: FlippedView {
         focused.frame = bounds
         focused.wantsLayer = true
         focused.layer?.cornerRadius = 4
-        focused.layer?.masksToBounds = true
-        focused.layer?.borderColor = Self.focusAccent.cgColor
-        focused.layer?.borderWidth = 1
-        let rail = CALayer()
-        rail.frame = CGRect(x: 0, y: 0, width: 3, height: bounds.height)
-        rail.backgroundColor = Self.focusAccent.cgColor
-        focused.layer?.addSublayer(rail)
-        if !current {
-            focused.layer?.backgroundColor = Self.focusFill.cgColor
-            let focusText = SchoolWeekText(frame: text.frame)
-            focusText.lines = text.lines.map { ($0.0, $0.1, Self.focusInk) }
-            focused.addSubview(focusText)
-        }
+        let fills = colors.map { focusColor($0, saturation: current ? 0.07 : 0.14, strength: current ? 0.04 : 0.10) }
+        applySchoolWeekColors(fills, to: focused)
+        focused.layer?.borderColor = colors.first.map { focusColor($0, saturation: 0.21, strength: 0.24) }
+        focused.layer?.borderWidth = 1.25
         focused.alphaValue = 0
-        addSubview(focused)
+        addSubview(focused, positioned: .below, relativeTo: text)
+    }
+
+    private func focusColor(_ base: CGColor, saturation: CGFloat, strength: CGFloat) -> CGColor {
+        guard let color = NSColor(cgColor: base)?.usingColorSpace(.sRGB) else { return base }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(calibratedHue: color.hueComponent,
+                       saturation: min(1, color.saturationComponent + saturation),
+                       brightness: max(0, min(1, color.brightnessComponent + (dark ? strength : -strength))),
+                       alpha: color.alphaComponent).cgColor
     }
 
     func showFocus(_ selectedClass: String?, animated: Bool) {
@@ -713,8 +723,9 @@ extension ScheduleView {
             header.layer?.backgroundColor = (selected ? Palette.accent : Palette.accent.withAlphaComponent(i == today ? 0.20 : 0.07)).cgColor
             label(header, weekdayNames[i + 1] + (i == today ? " · 今天" : ""), .systemFont(ofSize: 12, weight: .semibold), selected ? .white : .labelColor,
                   NSRect(x: 0, y: 4, width: col - 4, height: 18), align: .center)
-            label(header, "\(cal.component(.month, from: date))/\(cal.component(.day, from: date))", .systemFont(ofSize: 10), selected ? .white : .secondaryLabelColor,
-                  NSRect(x: 0, y: 24, width: col - 4, height: 14), align: .center)
+            label(header, "\(cal.component(.month, from: date))/\(cal.component(.day, from: date))",
+                  .monospacedDigitSystemFont(ofSize: 13, weight: .medium), selected ? .white : .labelColor,
+                  NSRect(x: 0, y: 22, width: col - 4, height: 18), align: .center)
             header.onTap = { [weak owner] in owner?.schoolDate = date; owner?.refreshPopover() }
             addSubview(header)
         }
@@ -722,24 +733,28 @@ extension ScheduleView {
         let viewport = height - 64 - listY
         let content = FlippedView(frame: NSRect(x: 20, y: listY, width: 760, height: viewport))
         content.identifier = NSUserInterfaceItemIdentifier("school-week-grid")
-        let focusBadge = teacherMode ? Chip(frame: NSRect(x: 20, y: top, width: 164, height: 28)) : nil
+        let focusBadge = teacherMode ? Chip(frame: NSRect(x: 20, y: top + 1, width: 132, height: 26)) : nil
         var focusCaption: NSTextField?
         if let focusBadge {
             focusBadge.wantsLayer = true
-            focusBadge.layer?.cornerRadius = 14
-            focusBadge.layer?.backgroundColor = SchoolTeacherWeekCell.focusFill.cgColor
+            focusBadge.layer?.cornerRadius = 13
+            focusBadge.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+            focusBadge.layer?.borderWidth = 1
+            focusBadge.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
             focusBadge.toolTip = "清除班级高亮"
             focusBadge.setAccessibilityRole(.button)
             focusBadge.setAccessibilityLabel("清除班级高亮")
             let caption = NSTextField(labelWithString: "")
             caption.font = .systemFont(ofSize: 12, weight: .semibold)
-            caption.textColor = SchoolTeacherWeekCell.focusInk
+            caption.textColor = .labelColor
             caption.lineBreakMode = .byTruncatingTail
-            caption.frame = NSRect(x: 12, y: 5, width: 126, height: 18)
+            caption.frame = NSRect(x: 11, y: 4, width: 93, height: 18)
             focusBadge.addSubview(caption)
             focusCaption = caption
-            label(focusBadge, "×", .systemFont(ofSize: 15, weight: .medium), SchoolTeacherWeekCell.focusInk,
-                  NSRect(x: 138, y: 4, width: 18, height: 20), align: .center)
+            let clear = NSImageView(frame: NSRect(x: 109, y: 6, width: 14, height: 14))
+            clear.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)
+            clear.contentTintColor = .secondaryLabelColor
+            focusBadge.addSubview(clear)
             addSubview(focusBadge)
         }
         func showFocusBadge(_ name: String?, badge: Chip?, caption: NSTextField?) {
@@ -783,7 +798,7 @@ extension ScheduleView {
             let time = cardForSchoolWeek(NSRect(x: 0, y: y, width: timeWidth - 4, height: rowHeight), color: row.weekCourseColor)
             time.layer?.backgroundColor = row.weekBackground(occupied: true).cgColor
             let timeText = SchoolWeekText(frame: time.bounds)
-            timeText.lines = [(row.period, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor),
+            timeText.lines = [(row.period, .systemFont(ofSize: 11, weight: .regular), dyn(.black, .white)),
                               (row.start, .monospacedDigitSystemFont(ofSize: 9, weight: .regular), .secondaryLabelColor),
                               (row.end, .monospacedDigitSystemFont(ofSize: 9, weight: .regular), .secondaryLabelColor)]
             time.addSubview(timeText)
@@ -808,26 +823,11 @@ extension ScheduleView {
                     ? dyn(NSColor(srgbRed: 0.90, green: 0.87, blue: 0.97, alpha: 1),
                           NSColor(srgbRed: 0.29, green: 0.24, blue: 0.37, alpha: 1))
                     : (lesson ?? row).weekBackground(occupied: lesson != nil, today: i == today, current: current)
-                band.layer?.backgroundColor = background.cgColor
-                if useTeacherColors && !current, let lesson {
-                    let color = TeacherWeekColors.background(for: lesson, classes: schoolClasses)
-                    band.layer?.backgroundColor = color.cgColor
-                    let colors = cellLessons.map { TeacherWeekColors.background(for: $0, classes: schoolClasses).cgColor }
-                    let distinct = colors.reduce(into: [CGColor]()) { if !$0.contains($1) { $0.append($1) } }
-                    if distinct.count > 1 {
-                        let bands = CAGradientLayer()
-                        bands.frame = band.bounds
-                        bands.startPoint = CGPoint(x: 0, y: 0.5)
-                        bands.endPoint = CGPoint(x: 1, y: 0.5)
-                        bands.colors = distinct.flatMap { [$0, $0] }
-                        bands.locations = distinct.indices.flatMap { index in
-                            [NSNumber(value: Double(index) / Double(distinct.count)),
-                             NSNumber(value: Double(index + 1) / Double(distinct.count))]
-                        }
-                        band.layer?.masksToBounds = true
-                        band.layer?.insertSublayer(bands, at: 0)
-                    }
-                }
+                let colors = useTeacherColors && !current && lesson != nil
+                    ? cellLessons.map { TeacherWeekColors.background(for: $0, classes: schoolClasses).cgColor }
+                    : [background.cgColor]
+                let distinct = colors.reduce(into: [CGColor]()) { if !$0.contains($1) { $0.append($1) } }
+                applySchoolWeekColors(distinct, to: band)
                 band.layer?.borderWidth = 0.8
                 band.layer?.borderColor = dyn(NSColor(srgbRed: 0.69, green: 0.75, blue: 0.82, alpha: 1), NSColor(srgbRed: 0.30, green: 0.37, blue: 0.44, alpha: 1)).cgColor
                 if i == today {
@@ -860,7 +860,7 @@ extension ScheduleView {
                         text.lines.append((current ? "进行中" : "\(lesson.start)–\(lesson.end)", .systemFont(ofSize: 9, weight: current ? .semibold : .regular), current ? currentInk : Palette.accent))
                     }
                     if let teacherCell {
-                        teacherCell.configure(with: text, classNames: cellLessons.map(\.klass), current: current)
+                        teacherCell.configure(with: text, classNames: cellLessons.map(\.klass), colors: distinct, current: current)
                         teacherCell.onSelectClass = { selectClass($0) }
                         teacherCell.showFocus(owner.schoolTeacherFocusedClass, animated: false)
                     } else {

@@ -36,8 +36,18 @@ cp Resources/*.xlsx "$OUT/Contents/Resources/"
 [ -f 课表模板.xlsx ] && cp 课表模板.xlsx "$OUT/Contents/Resources/课表模板.xlsx"
 [ -f AppIcon.icns ] && cp AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
 
-echo "==> 临时签名"
-codesign --force --deep -s - "$OUT" >/dev/null 2>&1 || echo "（签名失败，继续）"
+echo "==> 编译并签名桌面小组件"
+WIDGET="$OUT/Contents/PlugIns/ClassReminderWidget.appex"
+mkdir -p "$WIDGET/Contents/MacOS"
+cp Widgets/Info.plist "$WIDGET/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$WIDGET/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(echo "$VER" | tr -d '.')" "$WIDGET/Contents/Info.plist"
+swiftc -O -swift-version 5 -parse-as-library -application-extension -target "$(uname -m)-apple-macos14.0" \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    Sources/DesktopWidgetSnapshot.swift Widgets/ScheduleWidget.swift -o "$WIDGET/Contents/MacOS/ClassReminderWidget"
+codesign --force -s - --entitlements Widgets/Widget.entitlements "$WIDGET"
+codesign --force -s - "$OUT"
+codesign --verify --deep --strict "$OUT"
 
 echo "==> 打包（文件名带版本号）"
 hdiutil create -volname "$APP" -srcfolder build -ov -format UDZO \
@@ -64,6 +74,7 @@ DEST="/Applications"
 if [ ! -w "$DEST" ]; then DEST="$HOME/Applications"; mkdir -p "$DEST"; fi
 rm -rf "$DEST/$APP.app"
 cp -R "$OUT" "$DEST/"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/$APP.app"
 
 echo "==> 写入开机自启 LaunchAgent"
 PLIST="$HOME/Library/LaunchAgents/com.mac.classreminder.plist"

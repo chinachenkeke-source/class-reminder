@@ -1,6 +1,7 @@
 import AppKit
 import UserNotifications
 import UniformTypeIdentifiers
+import WidgetKit
 
 // MARK: - 数据模型
 
@@ -1456,6 +1457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var notificationsAllowed = false
     var lastTitleLogged = ""
     var lastTableMTime: Date?
+    private var widgetSnapshotDay: Date?
+    private var shouldOpenFromWidget = false
     let ttsQueue = DispatchQueue(label: "com.mac.classreminder.tts")
     var ttsCacheText = ""
     var ttsCacheFile: String?
@@ -1710,6 +1713,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         popover = pop
 
         requestNotificationAuth()
+        refreshDesktopWidget(reloadUnchanged: true)
+        if shouldOpenFromWidget {
+            DispatchQueue.main.async { [weak self] in self?.openFromDesktopWidget() }
+        }
 
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.poll()
@@ -1822,6 +1829,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         table = t
         lastTableMTime = (try? fm.attributesOfItem(atPath: tableURL.path))?[.modificationDate] as? Date
         updateStatusTitle()
+        if statusItem != nil { refreshDesktopWidget() }
+    }
+
+    func desktopWidgetSnapshot(on today: Date, calendar: Calendar = .current) -> DesktopWidgetSnapshot? {
+        let days = (0...14).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        guard let expires = calendar.date(byAdding: .day, value: 15, to: today) else { return nil }
+        let courses = days.flatMap { day in
+            lessonsOn(date: day).compactMap { lesson -> DesktopWidgetSnapshot.Course? in
+                guard let start = minutes(lesson.start), let end = minutes(lesson.end),
+                      let startDate = calendar.date(bySettingHour: start / 60, minute: start % 60, second: 0, of: day),
+                      let endDate = calendar.date(bySettingHour: end / 60, minute: end % 60, second: 0, of: day),
+                      startDate < endDate else { return nil }
+                return .init(start: startDate, end: endDate, time: lesson.start,
+                             subject: lesson.subject, className: lesson.klass)
+            }
+        }
+        return DesktopWidgetSnapshot(expires: expires, courses: courses)
+    }
+
+    private func refreshDesktopWidget(reloadUnchanged: Bool = false) {
+        let today = Calendar.current.startOfDay(for: Date())
+        widgetSnapshotDay = today
+        guard #available(macOS 14, *), let url = DesktopWidgetSnapshot.fileURL,
+              let snapshot = desktopWidgetSnapshot(on: today) else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let data = try encoder.encode(snapshot)
+            let changed = (try? Data(contentsOf: url)) != data
+            if changed {
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                       attributes: [.posixPermissions: 0o700])
+                try data.write(to: url, options: .atomic)
+            }
+            if changed || reloadUnchanged {
+                WidgetCenter.shared.reloadTimelines(ofKind: DesktopWidgetSnapshot.kind)
+            }
+        } catch {
+            log("桌面小组件课表写入失败：\(error.localizedDescription)")
+        }
     }
 
     func poll() {
@@ -1829,6 +1876,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
            m != lastTableMTime {
             loadTable()
             log("课表文件有改动，已重新载入")
+        }
+        if widgetSnapshotDay != Calendar.current.startOfDay(for: Date()) {
+            refreshDesktopWidget()
         }
         tick()
         if (viewMode == .school || viewMode == .schoolCalendar),
@@ -2391,8 +2441,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     // MARK: 弹窗
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(DesktopWidgetSnapshot.openURL) else { return }
+        if statusItem == nil {
+            shouldOpenFromWidget = true
+        } else {
+            openFromDesktopWidget()
+        }
+    }
+
+    private func openFromDesktopWidget() {
+        viewMode = .schedule
+        if popover?.isShown == true {
+            refreshPopover()
+        } else {
+            togglePopover()
+        }
+    }
+
     @objc func togglePopover() {
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
         if popover?.isShown == true {
             popover?.performClose(nil)
             return
@@ -2411,6 +2479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let cur = UserDefaults.standard.integer(forKey: offsetKey)
         UserDefaults.standard.set(cur == 0 ? 1 : 0, forKey: offsetKey)
         UserDefaults.standard.removeObject(forKey: firedKey)
+        refreshDesktopWidget()
         log("手动切换周次 → \(isOddWeek(Date()) ? "单周" : "双周")")
         tick()
         refreshPopover()
